@@ -1,0 +1,14 @@
+{
+  "name": "jiancai",
+  "version": "2027.1.1",
+  "private": true,
+  "type": "module",
+  "description": "简账 本地记账与财务看板",
+  "scripts": {
+    "build": "node frontend/build.mjs",
+    "build:check": "node frontend/build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

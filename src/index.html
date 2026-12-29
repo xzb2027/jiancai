@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="white" data-theme-pref="follow">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>简账</title>
+  <script src="theme-boot.js"></script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <img class="brand-logo" src="icon.png" alt="简账图标">
+          <div class="brand-text">
+            <div class="brand-name">简账</div>
+            <div class="brand-sub" id="brand-sub">本地账本</div>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button type="button" class="sync-pill" id="sync-pill" title="同步状态">未同步</button>
+          <button type="button" class="icon-btn" id="btn-calendar" title="日历账单" aria-label="打开日历账单">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/><path d="M8 14h2M14 14h2M8 17h2"/></svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-me" title="我的" aria-label="打开我的">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 5-6 8-6s6.5 2 8 6"/></svg>
+          </button>
+        </div>
+      </div>
+      <nav class="tabs" id="tabs" aria-label="主导航"></nav>
+    </header>
+
+    <div id="conflict-banner" class="conflict-banner hidden" role="button" tabindex="0"></div>
+
+    <main id="view" class="view" aria-live="polite">
+      <div class="loading-box">
+        <div class="loading-title">正在打开账本…</div>
+        <div class="loading-sub">第一次打开会准备本地数据库</div>
+      </div>
+    </main>
+
+    <nav id="bottom-nav" class="bottom-nav hidden" aria-label="底部导航"></nav>
+
+    <div id="modal-root"></div>
+    <div id="dialog-root"></div>
+    <div id="toast-root" aria-live="polite"></div>
+    <input type="file" id="file-input" hidden
+           accept=".csv,.json,.jcbak,.txt,text/csv,text/plain,application/json">
+  </div>
+  <script src="vendor/echarts.min.js"></script>
+  <script src="bundle.js"></script>
+</body>
+</html>

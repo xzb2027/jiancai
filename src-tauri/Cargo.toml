@@ -1,0 +1,30 @@
+[package]
+name = "jiancai"
+version = "2027.1.1"
+description = "简账 本地记账与财务看板"
+authors = ["简系列"]
+edition = "2021"
+
+[lib]
+name = "jiancai_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "=0.12.15", default-features = false, features = ["rustls-tls-webpki-roots"] }
+ring = "0.17"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security_Cryptography",
+] }
