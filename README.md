@@ -88,6 +88,10 @@ Windows 只读看板的财务看板页面（使用匿名样例账本，深色主
 - 安卓包名：`com.jiancai.app`；`versionName=2027.1.1`；`versionCode=2027001102`；minSdk 24，targetSdk 37，arm64-v8a。其中 minSdk / targetSdk 与 ABI（arm64-v8a）由 `tauri CLI` 在构建期按 `tauri.conf.json` / `tauri.properties` 生成的 Gradle 工程写入，源码包里的 `gen/android` 只是骨架（不含构建期生成的 `build.gradle.kts` 等文件）。
 - 安卓正式签名密钥自行保管，不入库也不随发布产物分发：用 `build.ps1 -Android -Keystore <jks> -KeystorePass <口令>` 或环境变量 `JIANCAI_KEYSTORE` / `JIANCAI_KSPASS` 提供；后续升级必须用同一个密钥签名，才能覆盖安装并保留手机上的账本数据。
 
+## 维护说明
+
+本项目为个人业余项目，无法及时回复反馈，敬请谅解。
+
 ## 许可证
 
 本项目以 MIT 许可发布，详见 [LICENSE](LICENSE)。
