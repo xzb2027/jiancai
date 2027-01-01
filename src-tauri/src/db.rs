@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-pub const VERSION: &str = "2027.1.1";
+pub const VERSION: &str = "2027.1.2";
 pub const SEED_TIME: &str = "2026-12-20T00:00:00.000Z";
 
 // ---------- 通用小工具 ----------
@@ -990,6 +990,17 @@ pub fn export_csv(conn: &Connection) -> Result<String, String> {
             format!("\"{}\"", s.replace('"', "\"\""))
         } else { s.to_string() }
     };
+    // 账户期初余额也写进 CSV（类型=余额变更），否则导出的明文账本会漏掉期初，重新导入后余额对不上。
+    // 所有未删除账户都写一行（包括期初为 0 的），这样没有流水的账户也不会在 CSV 里消失。
+    for a in data.accounts.iter().filter(|a| a.deleted_at.is_none()) {
+        let date_part = a.created_at.get(0..10).unwrap_or("2000-01-01");
+        let time = format!("{date_part} 00:00");
+        let safe_time = if validate_time(&time).is_ok() { time } else { "2000-01-01 00:00".to_string() };
+        out.push_str(&format!(
+            "{},余额变更,默认账本,,,{},{},,期初余额,,,,\r\n",
+            esc(&safe_time), cents_to_yuan_str(a.initial_cents), esc(&a.name)
+        ));
+    }
     let mut txs: Vec<&Transaction> = data.transactions.iter().filter(|t| t.deleted_at.is_none()).collect();
     txs.sort_by(|a, b| a.time.cmp(&b.time).then(a.id.cmp(&b.id)));
     for t in txs {
@@ -1323,6 +1334,36 @@ mod tests {
         let exported = export_csv(&c).unwrap();
         assert!(exported.contains("纯牛奶"));
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn csv_export_includes_account_initial_balance() {
+        let p = std::env::temp_dir().join(format!("jiancai_csv_initial_{}.db", uuid::Uuid::new_v4()));
+        let mut c = open_db(&p).unwrap();
+        account_save(&c, &AccountInput {
+            id: Some("acct_alipay".into()), name: "支付宝".into(), kind: "online".into(),
+            icon: None, color: None, initial_cents: 27_945, starred: None, archived: None, sort_order: None,
+        }).unwrap();
+        tx_add(&c, &TransactionInput {
+            time: "2026-11-02 21:42".into(), tx_type: "expense".into(), amount_cents: 4_390,
+            category_id: Some("cat_food".into()), account_id: "acct_alipay".into(), to_account_id: None,
+            note: Some("纯牛奶".into()), tags: None,
+        }).unwrap();
+        let exported = export_csv(&c).unwrap();
+        assert!(exported.contains("余额变更"));
+        assert!(exported.contains("279.45"));
+        // 导出的 CSV 重新导入空白库：期初余额、流水和账户余额都要还原
+        let p2 = std::env::temp_dir().join(format!("jiancai_csv_initial2_{}.db", uuid::Uuid::new_v4()));
+        let mut c2 = open_db(&p2).unwrap();
+        let s = import_csv(&mut c2, &exported, false).unwrap();
+        assert_eq!(s.imported, 1);
+        assert_eq!(s.expense_cents, 4_390);
+        let data = load_ledger_data(&c2).unwrap();
+        let acc = data.accounts.iter().find(|a| a.name == "支付宝").unwrap();
+        assert_eq!(acc.initial_cents, 27_945);
+        assert_eq!(account_balance(&c2, &acc.id).unwrap(), 27_945 - 4_390);
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(&p2);
     }
 
     #[test]

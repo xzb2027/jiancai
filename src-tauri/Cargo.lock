@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "jiancai"
-version = "2027.1.1"
+version = "2027.1.2"
 dependencies = [
  "base64 0.22.1",
  "reqwest 0.12.15",

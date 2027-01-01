@@ -61,7 +61,7 @@ fn http_client() -> Result<Client, String> {
     Client::builder()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(12))
-        .user_agent("JianZhang/2027.1.1")
+        .user_agent("JianZhang/2027.1.2")
         .build()
         .map_err(|e| format!("初始化网络失败：{e}"))
 }
@@ -158,7 +158,44 @@ async fn ensure_remote_dir(client: &Client, base: &str, user: &str, pass: &str) 
     }
 }
 
-async fn get_remote(client: &Client, base: &str, user: &str, pass: &str) -> Result<Option<String>, String> {
+struct RemoteBlob {
+    text: String,
+    etag: Option<String>,
+}
+
+fn clean_etag(raw: &str) -> Option<String> {
+    let v = raw.trim().trim_matches('"').trim_matches('\'').replace("&quot;", "");
+    let v = v.trim().to_string();
+    if v.is_empty() { None } else { Some(v) }
+}
+
+/// 读取云端账本文件的 ETag（WebDAV PROPFIND Depth:0）。拿不到时返回 None，不阻断同步。
+async fn remote_file_etag(client: &Client, base: &str, user: &str, pass: &str) -> Result<Option<String>, String> {
+    let method = Method::from_bytes(b"PROPFIND").map_err(|e| e.to_string())?;
+    let resp = client.request(method, remote_url(base, false)?)
+        .basic_auth(user.trim(), Some(pass))
+        .header("Depth", "0")
+        .send().await.map_err(|e| format!("检查云端账本状态失败：{e}"))?;
+    let status = resp.status();
+    if status == StatusCode::NOT_FOUND { return Ok(None); }
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(friendly_http_error(status, &body));
+    }
+    if !(status == StatusCode::MULTI_STATUS || status.is_success()) {
+        return Ok(None);
+    }
+    let body = resp.text().await.unwrap_or_default();
+    let lower = body.to_lowercase();
+    let Some(pos) = lower.find("getetag") else { return Ok(None); };
+    let after = &body[pos..];
+    let Some(gt) = after.find('>') else { return Ok(None); };
+    let rest = &after[gt + 1..];
+    let Some(lt) = rest.find('<') else { return Ok(None); };
+    Ok(clean_etag(&rest[..lt]))
+}
+
+async fn get_remote(client: &Client, base: &str, user: &str, pass: &str) -> Result<Option<RemoteBlob>, String> {
     let resp = client.get(remote_url(base, false)?)
         .basic_auth(user.trim(), Some(pass))
         .send().await.map_err(|e| format!("下载云端账本失败：{e}"))?;
@@ -170,11 +207,39 @@ async fn get_remote(client: &Client, base: &str, user: &str, pass: &str) -> Resu
         let body = resp.text().await.unwrap_or_default();
         return Err(friendly_http_error(status, &body));
     }
+    let etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).and_then(clean_etag);
     let text = resp.text().await.map_err(|e| format!("读取云端账本失败：{e}"))?;
     if text.trim().is_empty() {
         return Err("云端账本文件为空".into());
     }
-    Ok(Some(text))
+    Ok(Some(RemoteBlob { text, etag }))
+}
+
+/// 判断本机账本相比上次同步基线是否有变化（用于 ETag 未变时直接跳过无意义同步）。
+/// 比较两份账本内容是否完全一致（序列化结果逐字节比较，避免给所有模型结构体加 PartialEq）。
+fn same_ledger(a: &LedgerData, b: &LedgerData) -> bool {
+    match (serde_json::to_vec(a), serde_json::to_vec(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn local_differs_from_base(local: &LedgerData, base: &BaseMap) -> bool {
+    let maps = record_entities(local);
+    for &entity in &["account", "category", "transaction", "budget"] {
+        let Some(m) = maps.get(entity) else { continue; };
+        for (id, v) in m {
+            match base.get(&(entity.to_string(), id.clone())) {
+                Some(bv) if bv == v => {}
+                _ => return true,
+            }
+        }
+        let prefix_absent = base.keys().any(|(be, bid)| {
+            be == entity && !m.contains_key(bid)
+        });
+        if prefix_absent { return true; }
+    }
+    false
 }
 
 async fn put_remote(client: &Client, base: &str, user: &str, pass: &str, encrypted: &str) -> Result<(), String> {
@@ -786,16 +851,35 @@ pub async fn sync_full(
     let now = now_iso(conn);
     let local = db::load_ledger_data(conn)?;
     let base_map = load_base(conn)?;
+    let meta = db::load_meta(conn)?;
+    let stored_etag = meta.get("sync_remote_etag").cloned().unwrap_or_default();
+    let client = http_client()?;
+
+    // 增量校验第一步：先看云端文件的 ETag 是否仍是上次同步后的那一份。
+    // 云端没变且本机相对基线也没改动时，直接跳过下载、解密、合并、加密和上传，不产生无意义的备份。
+    let probed_etag = remote_file_etag(&client, &base, user, pass).await.unwrap_or(None);
+    let local_changed = local_differs_from_base(&local, &base_map);
+    if !stored_etag.is_empty() && probed_etag.as_deref() == Some(stored_etag.as_str()) && !local_changed {
+        return Ok(SyncOutcome {
+            message: "云端和本机都没有变化，已跳过同步".into(),
+            remote_existed: true,
+            conflicts_added: 0,
+            transactions: local.transactions.iter().filter(|t| t.deleted_at.is_none()).count(),
+            accounts: local.accounts.iter().filter(|a| a.deleted_at.is_none()).count(),
+            uploaded_bytes: 0,
+            backup_file: String::new(),
+        });
+    }
 
     // 1. 同步前本地自动备份（加密），失败则不联网
     let backup_payload = db::build_backup_payload(conn)?;
     let backup_path = write_encrypted_backup(data_dir, "auto", &backup_payload, passphrase)?;
 
     // 2. 下载并解密云端（如果有）
-    let client = http_client()?;
-    let remote_text = get_remote(&client, &base, user, pass).await?;
-    let remote_data = if let Some(enc) = &remote_text {
-        let plain = crypto::decrypt_envelope(passphrase, SYNC_KIND, enc)
+    let remote_blob = get_remote(&client, &base, user, pass).await?;
+    let get_etag = remote_blob.as_ref().and_then(|b| b.etag.clone());
+    let remote_data = if let Some(blob) = &remote_blob {
+        let plain = crypto::decrypt_envelope(passphrase, SYNC_KIND, &blob.text)
             .map_err(|e| format!("云端同步包解密失败（{e}），已中止同步，本地数据未改动"))?;
         let val: Value = serde_json::from_str(&plain).map_err(|e| format!("云端同步包结构错误（{e}），已中止同步"))?;
         Some(parse_ledger_payload(&val, "sync").map_err(|e| format!("云端同步包校验失败（{e}），已中止同步"))?)
@@ -805,21 +889,40 @@ pub async fn sync_full(
 
     // 3. 合并（纯内存；失败不动本地）
     let outcome = merge_ledger(&local, remote_data.as_ref(), &base_map, &now)?;
-    let merged_payload = build_sync_payload(&outcome.merged, &now);
-    let inner = serde_json::to_string(&merged_payload).map_err(|e| format!("生成同步包失败：{e}"))?;
-    let encrypted = crypto::encrypt_envelope(passphrase, SYNC_KIND, &inner)?;
-
-    // 4. 先上传；成功后再落本地
-    put_remote(&client, &base, user, pass, &encrypted).await?;
+    // 如果合并结果与云端现有内容完全一致（例如只改了空元数据或云端已包含本机改动），跳过整包上传
+    let remote_already_current = remote_data.as_ref().map(|r| same_ledger(r, &outcome.merged)).unwrap_or(false);
+    let (uploaded_bytes, final_etag): (usize, Option<String>) = if remote_already_current {
+        let etag = get_etag.clone().or(probed_etag.clone());
+        (0usize, etag)
+    } else {
+        let merged_payload = build_sync_payload(&outcome.merged, &now);
+        let inner = serde_json::to_string(&merged_payload).map_err(|e| format!("生成同步包失败：{e}"))?;
+        let encrypted = crypto::encrypt_envelope(passphrase, SYNC_KIND, &inner)?;
+        // 4. 先上传；成功后再落本地
+        put_remote(&client, &base, user, pass, &encrypted).await?;
+        let etag = remote_file_etag(&client, &base, user, pass).await.unwrap_or(get_etag.or(probed_etag));
+        (encrypted.len(), etag)
+    };
     commit_sync_merged(conn, &outcome.merged, &outcome.conflicts, &now)?;
+    if let Some(et) = final_etag.as_deref() {
+        let _ = db::meta_set_raw(conn, "sync_remote_etag", et);
+    } else if uploaded_bytes > 0 {
+        // 刚上传成功但没拿到新 ETag：清掉旧值，避免下次误判“云端未变化”
+        let _ = db::meta_set_raw(conn, "sync_remote_etag", "");
+    }
 
+    let message = if remote_blob.is_some() {
+        if remote_already_current && uploaded_bytes == 0 { "云端账本已是最新，已跳过上传".into() } else { "同步完成".into() }
+    } else {
+        "云端还没有账本，已把本机账本加密上传".into()
+    };
     Ok(SyncOutcome {
-        message: if remote_text.is_some() { "同步完成".into() } else { "云端还没有账本，已把本机账本加密上传".into() },
-        remote_existed: remote_text.is_some(),
+        message,
+        remote_existed: remote_blob.is_some(),
         conflicts_added: outcome.conflicts.len(),
         transactions: outcome.merged.transactions.iter().filter(|t| t.deleted_at.is_none()).count(),
         accounts: outcome.merged.accounts.iter().filter(|a| a.deleted_at.is_none()).count(),
-        uploaded_bytes: encrypted.len(),
+        uploaded_bytes,
         backup_file: backup_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
     })
 }
@@ -841,11 +944,28 @@ pub async fn sync_pull_only(
         return Err("请先设置同步口令，云端数据会用这个口令解密".into());
     }
     let client = http_client()?;
-    let remote_text = get_remote(&client, &base, user, pass).await?;
-    let Some(enc) = remote_text else {
+    let meta = db::load_meta(conn)?;
+    let stored_etag = meta.get("sync_remote_etag").cloned().unwrap_or_default();
+    let probed_etag = remote_file_etag(&client, &base, user, pass).await.unwrap_or(None);
+    if !stored_etag.is_empty() && probed_etag.as_deref() == Some(stored_etag.as_str()) {
+        let local = db::load_ledger_data(conn)?;
+        return Ok(SyncOutcome {
+            message: "云端账本没有变化".into(),
+            remote_existed: true,
+            conflicts_added: 0,
+            transactions: local.transactions.iter().filter(|t| t.deleted_at.is_none()).count(),
+            accounts: local.accounts.iter().filter(|a| a.deleted_at.is_none()).count(),
+            uploaded_bytes: 0,
+            backup_file: String::new(),
+        });
+    }
+    let remote_blob = get_remote(&client, &base, user, pass).await?;
+    let Some(blob) = remote_blob else {
         return Err(format!("云端还没有账本数据；请先在安卓端同步一次到 {REMOTE_DIR} 文件夹"));
     };
-    let plain = crypto::decrypt_envelope(passphrase, SYNC_KIND, &enc)
+    let final_etag = blob.etag.clone().or(probed_etag.clone());
+    let enc = &blob.text;
+    let plain = crypto::decrypt_envelope(passphrase, SYNC_KIND, enc)
         .map_err(|e| format!("云端同步包解密失败（{e}），本机看板未改动"))?;
     let val: Value = serde_json::from_str(&plain).map_err(|e| format!("云端同步包结构错误（{e}），本机看板未改动"))?;
     let remote_data = parse_ledger_payload(&val, "sync").map_err(|e| format!("云端同步包校验失败（{e}），本机看板未改动"))?;
@@ -854,6 +974,9 @@ pub async fn sync_pull_only(
     write_ledger_rows(&tx, &remote_data)?;
     tx.execute_batch("DELETE FROM sync_conflicts; DELETE FROM sync_base;").map_err(|e| format!("更新只读看板状态失败：{e}"))?;
     db::meta_set_raw(&tx, "last_sync_at", &now)?;
+    if let Some(et) = final_etag {
+        db::meta_set_raw(&tx, "sync_remote_etag", &et)?;
+    }
     tx.commit().map_err(|e| format!("提交只读看板数据失败：{e}"))?;
     Ok(SyncOutcome {
         message: "已拉取云端账本".into(),
@@ -920,6 +1043,23 @@ mod tests {
         let mut m = BaseMap::new();
         for t in &data.transactions { m.insert(("transaction".into(), t.id.clone()), serde_json::to_value(t).unwrap()); }
         m
+    }
+
+    #[test]
+    fn local_differs_from_base_detects_only_real_changes() {
+        let local = ledger_with_tx(vec![tx("t1", "旧", "2026-11-02T14:00:00.000Z")]);
+        let mut base = BaseMap::new();
+        for (entity, m) in record_entities(&local) {
+            for (id, v) in m { base.insert((entity.to_string(), id), v); }
+        }
+        assert!(!local_differs_from_base(&local, &base));
+        let mut changed = local.clone();
+        changed.transactions[0].note = "新".into();
+        changed.transactions[0].updated_at = "2026-11-02T15:00:00.000Z".into();
+        assert!(local_differs_from_base(&changed, &base));
+        let mut extra = local.clone();
+        extra.transactions.push(tx("t2", "新增", "2026-11-02T15:00:00.000Z"));
+        assert!(local_differs_from_base(&extra, &base));
     }
 
     #[test]

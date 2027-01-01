@@ -392,7 +392,7 @@ function renderTabs() {
   }
   const sub = $('#brand-sub');
   if (sub) {
-    sub.textContent = S.desktop ? `Windows 只读看板 · v${S.info?.version || '2027.1.1'}` : `安卓主端 · v${S.info?.version || '2027.1.1'}`;
+    sub.textContent = S.desktop ? `Windows 只读看板 · v${S.info?.version || '2027.1.2'}` : `安卓主端 · v${S.info?.version || '2027.1.2'}`;
   }
   updateHeader();
 }
@@ -1118,10 +1118,22 @@ function renderRecordPage() {
 }
 
 function openNoteHistory() {
+  ensureRecordDefaults();
+  const r = S.record;
+  const isTransfer = r.type === 'transfer';
+  const cat = isTransfer ? null : categoryMap().get(r.categoryId);
+  const scoped = isTransfer ? '转账' : (cat?.name ? `「${cat.name}」` : '当前分类');
   const cutoff = nowLocalDateTime(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000));
   const map = new Map();
   for (const t of txSortedDesc()) {
     if (!t.time || t.time < cutoff) continue;
+    // 历史备注按当前类型/分类分别统计：支出/收入只看本分类，转账只看转账记录
+    if (isTransfer) {
+      if (t.type !== 'transfer') continue;
+    } else {
+      if (t.type !== r.type) continue;
+      if (!r.categoryId || t.category_id !== r.categoryId) continue;
+    }
     const n = (t.note || '').trim();
     if (!n) continue;
     const item = map.get(n) || { note: n, count: 0, last: t.time };
@@ -1129,11 +1141,11 @@ function openNoteHistory() {
     map.set(n, item);
   }
   const items = Array.from(map.values()).sort((a, b) => (b.count - a.count) || (a.last < b.last ? 1 : -1)).slice(0, 60);
-  const hint = '<div class="tiny muted" style="margin-bottom:8px">只统计近 30 天用过的备注，按使用次数排序</div>';
+  const hint = `<div class="tiny muted" style="margin-bottom:8px">只统计近 30 天${escapeHtml(scoped)}用过的备注，按使用次数排序</div>`;
   const body = hint + (items.length
     ? `<div class="history-list">${items.map((x) =>
       `<button type="button" class="history-item" data-note="${escapeHtml(x.note)}"><span>${escapeHtml(x.note)}</span><b>${x.count}</b></button>`).join('')}</div>`
-    : '<div class="empty"><div class="empty-title">近 30 天还没有备注</div><div class="empty-sub">记几笔并填备注后，这里会自动汇总。</div></div>');
+    : `<div class="empty"><div class="empty-title">近 30 天${escapeHtml(scoped)}还没有备注</div><div class="empty-sub">记几笔并填备注后，这里会按分类自动汇总。</div></div>`);
   const modal = openModal(modalShell('历史备注', body));
   modal.classList.add('sheet-modal');
   $$('[data-note]', modal).forEach((b) => b.addEventListener('click', () => {
@@ -1191,6 +1203,11 @@ function openTimePicker() {
       <button type="button" class="tp-part" id="tp-min-part">36</button>
     </div>
     <div class="tp-dial-wrap" id="tp-dial-wrap"><div class="tp-dial" id="tp-dial"></div></div>
+    <div class="tp-fine hidden" id="tp-fine">
+      <button type="button" class="tp-step" id="tp-min-minus" aria-label="分钟减一">−1 分</button>
+      <span class="tp-fine-hint">点击或拖动表盘选任意分钟</span>
+      <button type="button" class="tp-step" id="tp-min-plus" aria-label="分钟加一">+1 分</button>
+    </div>
     <div class="tp-input-wrap hidden" id="tp-input-wrap">
       <label><span>小时</span><input id="tp-hour-input" type="number" inputmode="numeric" min="0" max="23"></label>
       <span class="tp-input-colon">:</span>
@@ -1220,8 +1237,11 @@ function openTimePicker() {
   const dateInput = $('#tp-date-input', modal);
   dateInput.value = st.date;
 
+  let minutePointerActive = false;
+
   function dialHtml() {
     let nums = '';
+    let ticks = '';
     let angle = 0;
     let rf = 0.37;
     if (st.mode === 'hour') {
@@ -1234,6 +1254,10 @@ function openTimePicker() {
       angle = (st.hour % 12) * 30;
       rf = (st.hour === 0 || st.hour >= 13) ? 0.21 : 0.37;
     } else {
+      // 60 个分钟刻度：浅色小刻度=普通分钟，加粗刻度=5 分钟节点；可点按/拖动表盘任意位置精确选分钟
+      for (let i = 0; i < 60; i++) {
+        ticks += `<i class="tp-tick${i % 5 === 0 ? ' major' : ''}" style="--a:${i * 6}deg"></i>`;
+      }
       for (let i = 0; i < 12; i++) {
         const mm = i * 5;
         nums += `<button type="button" class="tp-num minute ${st.minute === mm ? 'active' : ''}" data-tp-minute="${mm}" style="--a:${i * 30}deg">${pad2(mm)}</button>`;
@@ -1241,17 +1265,42 @@ function openTimePicker() {
       angle = st.minute * 6;
       rf = 0.37;
     }
-    return `<div class="tp-hand" style="--hand-a:${angle}deg;--hand-h:calc(var(--dial) * ${rf} - 18px)"></div>
+    return `<div class="tp-ticks" aria-hidden="true">${ticks}</div><div class="tp-hand" style="--hand-a:${angle}deg;--hand-h:calc(var(--dial) * ${rf} - 18px)"></div>
       <div class="tp-center-dot"></div>${nums}`;
   }
 
+  function updateMinuteVisual() {
+    minPart.textContent = pad2(st.minute);
+    minuteInput.value = pad2(st.minute);
+    const hand = dial.querySelector('.tp-hand');
+    if (hand) hand.style.setProperty('--hand-a', (st.minute * 6) + 'deg');
+    $$('.tp-num.minute', dial).forEach((b) => b.classList.toggle('active', Number(b.dataset.tpMinute) === st.minute));
+  }
+
+  function minuteFromPointer(e) {
+    const rect = dial.getBoundingClientRect();
+    const dx = e.clientX - (rect.left + rect.width / 2);
+    const dy = e.clientY - (rect.top + rect.height / 2);
+    let deg = Math.atan2(dx, -dy) * 180 / Math.PI;
+    if (deg < 0) deg += 360;
+    return Math.round(deg / 6) % 60;
+  }
+
+  function stepMinute(delta) {
+    st.minute = (st.minute + delta + 60) % 60;
+    updateMinuteVisual();
+  }
+
   function renderClock() {
+    if (st.mode !== 'minute') minutePointerActive = false;
     hourPart.textContent = pad2(st.hour);
     minPart.textContent = pad2(st.minute);
     hourPart.classList.toggle('active', st.mode === 'hour');
     minPart.classList.toggle('active', st.mode === 'minute');
     dialWrap.classList.toggle('hidden', st.style !== 'dial');
     inputWrap.classList.toggle('hidden', st.style !== 'input');
+    const fineRow = $('#tp-fine', modal);
+    if (fineRow) fineRow.classList.toggle('hidden', !(st.style === 'dial' && st.mode === 'minute'));
     hourInput.value = String(st.hour);
     minuteInput.value = pad2(st.minute);
     if (st.style === 'dial') {
@@ -1264,24 +1313,42 @@ function openTimePicker() {
       }));
       $$('[data-tp-minute]', dial).forEach((b) => b.addEventListener('click', (e) => {
         e.stopPropagation();
+        // 指针点击统一由表盘 pointerdown 按落点角度精确选择；这里只保留键盘触发的点击
+        if (e.detail > 0) return;
         st.minute = Number(b.dataset.tpMinute);
         renderClock();
       }));
-      dial.onclick = (e) => {
+      dial.onpointerdown = (e) => {
         if (st.mode !== 'minute') return;
-        const rect = dial.getBoundingClientRect();
-        const dx = e.clientX - (rect.left + rect.width / 2);
-        const dy = e.clientY - (rect.top + rect.height / 2);
-        let deg = Math.atan2(dx, -dy) * 180 / Math.PI;
-        if (deg < 0) deg += 360;
-        st.minute = Math.round(deg / 6) % 60;
-        renderClock();
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        minutePointerActive = true;
+        try { dial.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+        st.minute = minuteFromPointer(e);
+        updateMinuteVisual();
+        e.preventDefault();
       };
+      dial.onpointermove = (e) => {
+        if (!minutePointerActive) return;
+        st.minute = minuteFromPointer(e);
+        updateMinuteVisual();
+        e.preventDefault();
+      };
+      const endMinuteDrag = (e) => {
+        if (!minutePointerActive) return;
+        minutePointerActive = false;
+        try { dial.releasePointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      };
+      dial.onpointerup = endMinuteDrag;
+      dial.onpointercancel = endMinuteDrag;
     }
   }
 
   hourPart.addEventListener('click', () => { st.mode = 'hour'; renderClock(); });
   minPart.addEventListener('click', () => { st.mode = 'minute'; renderClock(); });
+  const minMinus = $('#tp-min-minus', modal);
+  const minPlus = $('#tp-min-plus', modal);
+  if (minMinus) minMinus.addEventListener('click', () => stepMinute(-1));
+  if (minPlus) minPlus.addEventListener('click', () => stepMinute(1));
   const styleBtn = $('#tp-style-btn', modal);
   styleBtn.addEventListener('click', () => { st.style = st.style === 'dial' ? 'input' : 'dial'; renderClock(); });
   hourInput.addEventListener('change', () => {
@@ -2969,7 +3036,7 @@ function renderSettingsPage() {
       <div class="settings-head"><div class="settings-title">数据与关于</div></div>
       <div class="settings-body">
         <dl class="info-list">
-          <dt>版本</dt><dd>简账 ${escapeHtml(S.info?.version || '2027.1.1')}</dd>
+          <dt>版本</dt><dd>简账 ${escapeHtml(S.info?.version || '2027.1.2')}</dd>
           <dt>平台</dt><dd>${S.desktop ? 'Windows 只读看板（只拉取展示，不能改写或上传；记账与修改在安卓端）' : '安卓主端'}</dd>
           <dt>账本存储</dt><dd>本地 SQLite 数据库${S.desktop ? '（只读镜像）' : '（应用私有目录）'}</dd>
           <dt>数据目录</dt><dd>${escapeHtml(S.info?.data_dir || '')}</dd>

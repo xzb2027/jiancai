@@ -2,7 +2,7 @@
 
 > 本地记账与财务看板：Android 端负责记账，Windows 端是只读看板。
 
-**[下载最新版](https://github.com/xzb2027/jiancai/releases/latest)** · Windows 安装包 `Jiancai_v2027.1.1_Setup.exe` / 绿色版 `Jiancai_v2027.1.1_Portable.zip` / Android `Jiancai_v2027.1.1_Android.apk`
+**[下载最新版](https://github.com/xzb2027/jiancai/releases/latest)** · Windows 安装包 `Jiancai_v2027.1.2_Setup.exe` / 绿色版 `Jiancai_v2027.1.2_Portable.zip` / Android `Jiancai_v2027.1.2_Android.apk`
 
 - **平台**：Windows 10/11 x64（只读看板）· Android（arm64-v8a，完整记账主端）
 - **技术栈**：Tauri 2 + Rust + SQLite + 加密 WebDAV 同步
@@ -97,8 +97,8 @@
 
 ## 版本与安卓信息
 
-- 版本号统一 `2027.1.1`；Windows 文件版本/产品版本均为 `2027.1.1`。
-- 安卓包名：`com.jiancai.app`；`versionName=2027.1.1`；`versionCode=2027001102`；minSdk 24，targetSdk 37，arm64-v8a。其中 minSdk / targetSdk 与 ABI（arm64-v8a）由 `tauri CLI` 在构建期按 `tauri.conf.json` / `tauri.properties` 生成的 Gradle 工程写入，源码包里的 `gen/android` 只是骨架（不含构建期生成的 `build.gradle.kts` 等文件）。
+- 版本号统一 `2027.1.2`；Windows 文件版本/产品版本均为 `2027.1.2`。
+- 安卓包名：`com.jiancai.app`；`versionName=2027.1.2`；`versionCode=2027001201`；minSdk 24，targetSdk 37，arm64-v8a。其中 minSdk / targetSdk 与 ABI（arm64-v8a）由 `tauri CLI` 在构建期按 `tauri.conf.json` / `tauri.properties` 生成的 Gradle 工程写入，源码包里的 `gen/android` 只是骨架（不含构建期生成的 `build.gradle.kts` 等文件）。
 - 安卓正式签名密钥自行保管，不入库也不随发布产物分发：用 `build.ps1 -Android -Keystore <jks> -KeystorePass <口令>` 或环境变量 `JIANCAI_KEYSTORE` / `JIANCAI_KSPASS` 提供；后续升级必须用同一个密钥签名，才能覆盖安装并保留手机上的账本数据。
 
 ## 维护说明

@@ -1,6 +1,6 @@
 [package]
 name = "jiancai"
-version = "2027.1.1"
+version = "2027.1.2"
 description = "简账 本地记账与财务看板"
 authors = ["简系列"]
 edition = "2021"
