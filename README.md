@@ -8,7 +8,7 @@
 - **技术栈**：Tauri 2 + Rust + SQLite + 加密 WebDAV 同步
 - **数据**：本地账本 + 可选坚果云同步；离线也能正常记账
 - **隐私**：Windows 端只 GET 拉取，不能改账，也不会上传；Android 同步包使用同步口令加密
-- **Code signing policy**：[签名政策（CODE_SIGNING_POLICY.md）](CODE_SIGNING_POLICY.md)
+- **Windows 签名**：当前 Windows 产物未做 Authenticode 代码签名，SmartScreen 可能提示未知发布者。
 
 ![简账 Windows 看板](docs/previews/main.png)
 
